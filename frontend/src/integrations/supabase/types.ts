@@ -230,31 +230,52 @@ export type Database = {
       }
       leads: {
         Row: {
+          ai_summary: string | null
           assigned_to: string | null
+          contact_phone: string | null
           created_at: string
           customer_name: string | null
           id: string
+          is_qualified: boolean
+          lead_score: number
+          lead_tier: string
+          location: string | null
           phone_number: string
+          qualified_at: string | null
           status: string
           updated_at: string
           user_id: string
         }
         Insert: {
+          ai_summary?: string | null
           assigned_to?: string | null
+          contact_phone?: string | null
           created_at?: string
           customer_name?: string | null
           id?: string
+          is_qualified?: boolean
+          lead_score?: number
+          lead_tier?: string
+          location?: string | null
           phone_number: string
+          qualified_at?: string | null
           status?: string
           updated_at?: string
           user_id: string
         }
         Update: {
+          ai_summary?: string | null
           assigned_to?: string | null
+          contact_phone?: string | null
           created_at?: string
           customer_name?: string | null
           id?: string
+          is_qualified?: boolean
+          lead_score?: number
+          lead_tier?: string
+          location?: string | null
           phone_number?: string
+          qualified_at?: string | null
           status?: string
           updated_at?: string
           user_id?: string

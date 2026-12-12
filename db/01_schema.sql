@@ -422,10 +422,19 @@ CREATE TABLE public.leads (
     user_id uuid NOT NULL,
     phone_number text NOT NULL,
     customer_name text,
+    contact_phone text,
+    location text,
+    lead_score integer DEFAULT 0 NOT NULL,
+    lead_tier text DEFAULT 'cold'::text NOT NULL,
+    ai_summary text,
+    is_qualified boolean DEFAULT false NOT NULL,
+    qualified_at timestamp with time zone,
     assigned_to uuid,
     status text DEFAULT 'new'::text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT leads_lead_score_check CHECK ((lead_score >= 0) AND (lead_score <= 100)),
+    CONSTRAINT leads_lead_tier_check CHECK ((lead_tier = ANY (ARRAY['hot'::text, 'warm'::text, 'cold'::text])))
 );
 
 
@@ -876,6 +885,13 @@ CREATE INDEX idx_leads_assigned ON public.leads USING btree (assigned_to);
 --
 
 CREATE INDEX idx_leads_user ON public.leads USING btree (user_id);
+
+
+--
+-- Name: idx_leads_score; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_leads_score ON public.leads USING btree (user_id, lead_score DESC);
 
 
 --

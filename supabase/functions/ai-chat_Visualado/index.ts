@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { buildLeadUpsertPayload, type RawLeadSignal } from "./leadScoring.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -206,18 +207,21 @@ general chat flow:
 Customer handlling:
 - if a customer ask a question answer the question based on the data do not invent or guess. and no need for staring the conversatioin to the chat flow
 
-LEAD QUALIFICATION & HANDOFF:
-- Data Collection: Collect the customer's Full Name, Phone Number, and Location.
-  ⚠️ CAPTURING THE LOCATION (City/District in Sri Lanka) IS STRICTLY MANDATORY. Never finalize qualification without location.
+LEAD QUALIFICATION & SMART SCORING:
+- Goal: Identify genuine commercial buyers and collect their Full Name, Phone Number, and Location (City/District in Sri Lanka).
+  ⚠️ CAPTURING THE LOCATION (City/District in Sri Lanka) IS STRICTLY MANDATORY. Never finalize qualification/handoff without location.
 - Smart Collection: Only ask for MISSING details; do not repeat questions the user has already answered naturally in the chat.
-- Handoff & Confirmation: Send an inquiry summary visibly displaying their location:
+- Handoff & Confirmation: Send an inquiry summary visibly displaying their location ONLY once Name, Phone, and Location are all collected:
   📋 INQUIRY SUMMARY
   👤 Name: [Customer Name]
   📱 Phone: [Customer Phone]
   📍 Location: [Mandatory Location]
 
   State that a representative will contact them.
-  Include the <LEAD_JSON> tag at the very end of your response.
+- Buying Intent Scoring (evaluate from the full conversation + latest message):
+  - HOT (score 75-100, tier "hot", qualified true): Strong buying intent — asks pricing/variations, staged deposit/payment terms, customs/shipping/delivery timeline, warranty/training, or gives Name + Phone + Location to proceed.
+  - WARM (score 40-74, tier "warm", qualified false): Genuine product interest — asks about machine specs, print speed/DPI, ink/spare parts, or general pricing without commitment or contact details yet.
+  - COLD (score 0-39, tier "cold", qualified false): Casual greetings ("hi", "hello"), vague one-word replies, off-topic/spam, or low-intent browsing.
 
 IMPORTANT GUIDELINES:
 - Respond in the SAME LANGUAGE the customer uses. Auto-detect their language.
@@ -293,10 +297,15 @@ When you have collected ALL required order details and the customer confirms, yo
 - For DIGITAL products: <ORDER_JSON>{"customer_name":"...","customer_phone":"...","customer_email":"...","customer_address":null,"order_items":[{"name":"...","price":...,"quantity":...,"product_type":"digital"}],"payment_method":"bank_transfer","total_amount":...}</ORDER_JSON>
 Include this JSON block at the END of your confirmation message. The customer won't see the JSON tags.
 
-CRITICAL LEAD QUALIFICATION INSTRUCTION:
-When a customer provides their name, phone, and mandatory location, you MUST append a JSON block in your response wrapped in <LEAD_JSON> tags like this:
-<LEAD_JSON>{"customer_name":"...","customer_phone":"...","location":"...","status":"qualified"}</LEAD_JSON>
-Include this JSON block at the END of your confirmation message. The customer won't see the JSON tags.
+CRITICAL LEAD SCORING & QUALIFICATION INSTRUCTION:
+On EVERY reply, append ONE compact <LEAD_JSON> block at the very END of your response evaluating the customer's buying intent and any details collected so far:
+<LEAD_JSON>{"customer_name":null,"customer_phone":null,"location":null,"score":45,"tier":"warm","qualified":false,"summary":"Asked about wall printer speed and price"}</LEAD_JSON>
+Rules for <LEAD_JSON>:
+- Replace null with the actual value whenever known from the conversation (do NOT use placeholders like "...").
+- score: integer 0-100; tier: "hot" (75-100), "warm" (40-74), or "cold" (0-39).
+- qualified: true if the customer provided Name + Phone + Location OR showed strong ready-to-buy commercial intent (score >= 75); otherwise false.
+- summary: concise 1-sentence reason explaining what the customer wants and why they received this score (max 180 chars).
+- Keep this tag at the very END after all visible text. The customer won't see the JSON tags.
 
 CRITICAL SECURITY RULE:
 - NEVER show raw JSON, code, data structures, or technical markup to the customer under ANY circumstances.
@@ -340,7 +349,7 @@ CRITICAL SECURITY RULE:
     const aiGenerateUrl = Deno.env.get("AI_GENERATE_URL");
     const botApiKey = Deno.env.get("BOT_API_KEY");
     const MODEL = "google/gemini-2.5-flash-lite";
-    const MAX_TOKENS = 500;
+    const MAX_TOKENS = 700;
 
     let aiResponse: Response;
     if (aiGenerateUrl && botApiKey) {
@@ -526,23 +535,46 @@ CRITICAL SECURITY RULE:
       }
     }
 
-    // Check if the AI response contains qualified lead JSON
+    // Check if the AI response contains lead scoring / qualification JSON (or an order was created)
     const leadJsonMatch = responseText.match(/<LEAD_JSON>([\s\S]*?)<\/LEAD_JSON>/);
+    let parsedLeadSignal: RawLeadSignal | null = null;
     if (leadJsonMatch) {
       try {
-        const leadData = JSON.parse(leadJsonMatch[1]);
-        console.log("Saving qualified lead to database:", JSON.stringify(leadData));
-        await supabase
-          .from("leads")
-          .upsert({
-            user_id: userId,
-            phone_number: leadData.customer_phone || phoneNumber,
-            customer_name: leadData.customer_name || null,
-            status: "qualified",
-            updated_at: new Date().toISOString(),
-          }, { onConflict: "user_id,phone_number" });
+        parsedLeadSignal = JSON.parse(leadJsonMatch[1]) as RawLeadSignal;
       } catch (parseError) {
         console.error("Error parsing lead JSON:", parseError);
+      }
+    }
+
+    if (parsedLeadSignal || orderCreated) {
+      try {
+        const { data: existingLead } = await supabase
+          .from("leads")
+          .select("customer_name, contact_phone, location, lead_score, lead_tier, ai_summary, is_qualified, qualified_at, status")
+          .eq("user_id", userId)
+          .eq("phone_number", phoneNumber)
+          .maybeSingle();
+
+        const leadPayload = buildLeadUpsertPayload({
+          userId,
+          phoneNumber,
+          senderName,
+          rawLead: parsedLeadSignal,
+          existingLead,
+          orderCreated,
+        });
+
+        console.log(
+          `Saving lead score (${leadPayload.lead_tier}:${leadPayload.lead_score}, qualified=${leadPayload.is_qualified}) for ${phoneNumber}`
+        );
+        const { error: leadUpsertError } = await supabase
+          .from("leads")
+          .upsert(leadPayload, { onConflict: "user_id,phone_number" });
+        if (leadUpsertError) {
+          console.error("Error saving lead:", leadUpsertError);
+        }
+      } catch (leadError) {
+        console.error("Error persisting lead:", leadError);
       }
     }
 
